@@ -36,3 +36,28 @@ Shared with Bob and the OpenClaw community February 20, 2026.
 - Total: ~$0.40-0.50/day for reliable memory
 
 Worth it for persistent knowledge across sessions.
+
+## Latest Updates (2026-02-21)
+
+### Seeds-to-Clusters Lifecycle
+New architectural pattern: **Seeds and clusters are lifecycle stages, not separate systems.**
+
+- **Stage 1 - Seed:** First mention, lightweight placeholder
+- **Stage 2 - Cluster:** Established entity, full treatment  
+- **Stage 3 - Foundational:** Promoted to core memory
+
+**Why this matters:** Captures first mentions before they're lost. Seeds show exploration landscape, clusters show what stuck.
+
+See `seeds-to-clusters-lifecycle.md` for full documentation.
+
+### Motorcycle Moment Concept
+Seeds enable synthesis through contextual variety:
+
+- Real-time capture = focused (the desk)
+- Weekly review = stepping back (the motorcycle)
+- Seeds as movement markers show where curiosity traveled
+- Reviewing across different contexts unlocks connections
+
+**Pattern:** Daily planting, weekly landscape review, monthly pattern recognition creates the temporal variety needed for synthesis.
+
+See `seeds-to-clusters-lifecycle.md` for the complete concept.
