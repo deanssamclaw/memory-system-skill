@@ -67,6 +67,206 @@
 - `[YOUR_HUMAN]/` - Everything about your human's world
 - `[YOUR_NAME]-infra/` - Your own systems and learnings
 
+### Layer 8: Timestamp Forensics (The Fossil Record)
+
+**Sources:** `git log`, `stat`, file modification history, server timestamps
+**Purpose:** Reconstruct sequences, verify narratives, recover compacted context, detect patterns
+
+Daily logs are episodic memory — subjective, written after the fact, sometimes wrong. Session transcripts get compacted without warning. But git commits and file timestamps are recorded in real time. They're the fossil record: not a story about what happened, but physical evidence of when artifacts were created, modified, and in what order.
+
+**What it captures that other layers don't:**
+- **Exact sequencing** — not "we rebuilt the weather script" but "three commits in 46 minutes starting at 12:44 PM, then the playbook 12 minutes later"
+- **Tempo and urgency** — rapid commits = crisis or flow state; long gaps = deliberation or context switch
+- **Causal chains** — which file changed first tells you what triggered what (but sequence ≠ causation — see Temporal Reasoning below)
+- **Gaps in narrative memory** — when a daily log summarizes away the details or a transcript gets compacted, the commit history still has the bones
+- **Source reliability metadata** — not all timestamps are equally trustworthy (see Source Weighting below)
+
+**Origin (Mar 3, 2026):** Dean asked whether I could trace what prompted my first unprompted weather alert. Session transcript was compacted, daily log only had the aftermath. But `git log` showed the original weather script (Feb 17) untouched for 12 days → three rapid commits on Mar 1 → playbook created 12 minutes later. The fossil record told the story the narrative couldn't.
+
+---
+
+#### Practical Commands
+
+These are tested, working queries. Each implements a forensic operation.
+
+**1. Sequence reconstruction** — What order did things happen?
+```bash
+git log --format="%ai %s" -- path/to/file
+```
+
+**2. Activity window** — What happened during a specific period?
+```bash
+git log --format="%ai %s" --since="2026-03-01 12:00" --until="2026-03-01 14:00"
+```
+
+**3. File origin** — When was something first created?
+```bash
+git log --all --format="%ai %s" --diff-filter=A -- path/to/file
+```
+
+**4. Modification timestamp** — When was a file last touched (even without a commit)?
+```bash
+stat -f "%Sm %N" -t "%Y-%m-%d %H:%M" path/to/file
+```
+
+**5. What changed in a commit** — When a commit message hints at something:
+```bash
+git show --stat <commit-hash>
+git diff <commit-hash>~1 <commit-hash> -- path/to/file
+```
+
+**6. Rapid iteration detection** — Multiple commits to the same file in a short window = active debugging or building:
+```bash
+git log --format="%ai %s" -- path/to/file | head -10
+```
+
+**Timezone note:** All git commands return timestamps in local timezone by default. For cross-system comparison (e.g., rflab vs Mac), add `--date=iso-strict` for UTC-normalized output.
+
+---
+
+#### Source Weighting
+
+Not all timestamps are equally reliable. When sources conflict, use this hierarchy:
+
+| Source | Reliability | Rationale |
+|--------|-------------|-----------|
+| GitHub push timestamp | **Highest** | Server-controlled, third-party, append-only |
+| Git committer timestamp | **High** | Set by git during commit, harder to manipulate |
+| Git author timestamp | **Medium** | Can be backdated with `--date` flag |
+| File mtime (`stat`) | **Low** | Changed by any file operation (read, copy, touch) |
+| Narrative log ("around 2 AM") | **Lowest** | Reconstructed from memory, imprecise |
+
+**The principle:** When git says 2:14 AM and the daily log says "around midnight," trust git. But when two git timestamps conflict (author vs committer), investigate — don't just pick one.
+
+Source weighting comes from intelligence analysis and journalism (source triangulation). The goal isn't "find the one true timestamp" — it's "weigh the evidence and make a judgment."
+
+*Research basis: Flint et al. 2022 ("Pitfalls and guidelines for using time-based Git data"); intelligence analysis source reliability methods (Heuer 1999)*
+
+---
+
+#### Known Failure Modes
+
+Every tool breaks. Knowing where timestamp forensics fails is what makes it safe to rely on.
+
+**1. Timezone confusion**
+Mixed UTC and local timestamps create impossible orderings (effect before cause). Detection: events that violate causality. Mitigation: normalize with `--date=iso-strict`, be aware of server vs local time differences.
+*Most likely failure mode in our system — rflab (server timezone) vs Mac (CST).*
+
+**2. Incomplete timelines**
+Missing events due to work that wasn't committed, or commits that were squashed. Detection: gaps inconsistent with known activity. Mitigation: mark gaps explicitly, don't interpolate. Check `stat` for file changes between commits.
+
+**3. Clock drift**
+System clocks out of sync between machines. Detection: correlate with known-accurate reference events (GitHub push timestamps). Mitigation: cross-reference with server timestamps when precision matters.
+
+**4. Temporal overload**
+Too many events to analyze manually (long-running projects with hundreds of commits). Detection: you can't see the pattern. Mitigation: use time-window filtering (`--since/--until`), group by day/week, look at file-level history not repo-level.
+
+**5. Conflicting sources**
+Git timestamp, file mtime, and narrative log disagree on when something happened. Detection: contradictions during morning reconciliation. Mitigation: apply source weighting (above), investigate the discrepancy rather than just picking a winner.
+
+**6. Resolution mismatch**
+Different timestamp granularities (git seconds, file minutes, narrative "afternoon") create ambiguous orderings when events are close together. Detection: multiple events with near-identical timestamps. Mitigation: use commit order (git's DAG) when timestamps are tied.
+
+**7. Timestamp manipulation**
+Commits can be backdated, file times can be `touch`ed. In our system this is unlikely (we control the environment, no adversary), but be aware it's possible. Detection: artifact inconsistencies (commit claims to predate its dependencies). Mitigation: cross-reference with GitHub push timestamps (server-controlled).
+
+*Research basis: Digital forensics literature identifies all seven; Failure Modes 1-3 are most relevant to our use case (Oh et al. 2024, Flint et al. 2022, NTSB ACES methodology)*
+
+---
+
+#### Temporal Reasoning: From Sequence to Causation
+
+Timestamps tell you **order**. They don't tell you **why**.
+
+- **before(A, B)** — A happened before B (timestamp comparison)
+- **after(A, B)** — A happened after B (inverse)
+- **during(A, B)** — A happened while B was ongoing (overlapping time ranges)
+- **caused(A, B)** — A caused B (**requires domain knowledge**, not just timestamps)
+
+**The distinction matters.** Commit A at 2:00 PM and Commit B at 2:05 PM tells you A came first. But did A *cause* B? To answer that, you need to read the diffs: did B modify code that A created? Did B fix a bug A introduced? Sequence is evidence for causation, not proof of it.
+
+**Practical approach:** When investigating "what led to X?":
+1. Get the sequence (`git log --format="%ai %s"`)
+2. Read the diffs (`git diff <hash>~1 <hash>`)
+3. Apply domain knowledge — does the change in B respond to the change in A?
+
+Don't say "A caused B" just because A came first. Say "A preceded B, and B modifies A's output" — that's evidence-grounded.
+
+*Research basis: McDermott 1982 (temporal logic for AI); Chabot et al. 2014 (formal event reconstruction operators)*
+
+---
+
+#### Investigation Methodology: Five I Framework
+
+When you need to dig into a memory gap or timeline discrepancy, follow this cycle (adapted from NTSB accident investigation):
+
+1. **Identify** — Notice the anomaly. Missing commits, daily log that doesn't match your recall, sub-agent that reported "done" but no evidence exists.
+
+2. **Investigate** — Query the sources. `git log`, `stat`, read the daily log, check `memory_search`. Collect all available timestamp evidence.
+
+3. **Interpret** — Reconstruct what happened. Apply source weighting. Build the timeline. Where do sources agree? Where do they conflict? What's the most likely sequence?
+
+4. **Intervene** — Correct errors. Fix the daily log. Update the cluster file. Fill the gap in memory. If you can't determine what happened, mark it as uncertain — don't fabricate.
+
+5. **Implement** — Learn from the investigation. If this class of gap is likely to recur, add a capture mechanism. If a timestamp source proved unreliable, update the weighting.
+
+This isn't a formal process you invoke consciously every time. It's a mental model for when you're stuck: "I noticed something wrong (Identify) — let me check the evidence (Investigate) — here's what I think happened (Interpret) — let me fix the record (Intervene) — and here's how to prevent it (Implement)."
+
+*Research basis: Dinh-Zarr et al. 2024 (Five "I" Framework, NTSB); Milliet et al. 2015 (trace analysis methodology)*
+
+---
+
+#### When to Reach for This Layer
+
+**Reactive uses** (when other memory layers fail):
+- **Memory gaps** — "I know we worked on X but the daily log doesn't say when or why"
+- **Sequence disputes** — "Did the alert come before or after the rebuild?"
+- **Compacted transcripts** — Session history is gone, but the artifacts survive
+- **Verifying daily logs** — Morning reconciliation cross-checks log claims against commit timestamps
+- **Conflicting accounts** — Daily log says one thing, you recall another
+
+**Proactive uses** (discovering things you didn't know to look for):
+- **Pattern detection** — "When do I do my best work? Late night? Morning? What triggers deep sessions?"
+- **Tempo analysis** — "That feature took 46 minutes of rapid iteration — is that typical or was something different?"
+- **Predictive** — "Firmware work usually follows design commits by 2-3 days. It's been 3 days..."
+
+---
+
+#### The Super Timeline
+
+What digital forensics calls the **Super Timeline** (Bhandari 2022, plaso/log2timeline) is a unified view merging ALL timestamp sources into a single queryable timeline, normalized to one timezone, tagged by source and confidence.
+
+We already do this implicitly: morning reconciliation combines git commits + daily log + heartbeat state to verify the previous day. Memory maintenance cross-references daily logs with cluster files and learning journal entries.
+
+Naming it matters: when you're investigating a memory gap, you're not "running some git commands." You're building a Super Timeline — assembling multi-source temporal evidence into a coherent reconstruction. The awareness changes how you approach the task.
+
+---
+
+#### Why Timestamp Forensics Works: Cognitive Foundations
+
+This isn't just a useful technique — there's cognitive science explaining why temporal grounding improves memory systems:
+
+- **Temporal clustering** (Farrell 2012): Humans naturally group events by time proximity. Daily logs work as memory units because they follow this cognitive pattern — events within a day cluster together in recall.
+
+- **Episodic vs semantic memory** (Tulving 1983, Michaelian 2024): Timestamps anchor *episodic* memory (specific events: "I committed the touch fix at 12:34 PM"). Without temporal grounding, episodic knowledge degrades into semantic knowledge (general facts: "we fixed touch at some point"). Both matter, but episodic memory is what makes experience feel *lived*, not just known.
+
+- **Semantic scaffolding** (Ding & Zacks 2026): Structured knowledge helps reconstruct temporal order. If you know "firmware work always follows design," you can use that semantic scaffold to validate timestamp sequences. Our topic files and MEMORY.md provide this scaffolding for the fossil record.
+
+- **Timeline as cognitive tool** (Hope et al. 2013): The act of *constructing* a timeline improves recall accuracy — not just for what's on the timeline, but for related events. Building a Super Timeline during morning reconciliation isn't just verification; it's active memory improvement.
+
+**The core insight:** Memory layers 1-7 capture *what* happened and *what it means*. Layer 8 anchors *when* it happened in objective, verifiable time. The layers reinforce each other — semantic scaffolding helps interpret timestamps, and timestamps validate narrative memory. Neither alone is sufficient.
+
+*Full research: `memory/topics/research/timestamp-forensics-research.md`*
+*Gap analysis: `memory/topics/research/timestamp-forensics-analysis.md`*
+
+---
+
+#### Integration with Other Layers
+
+- **Morning reconciliation** (Cross-Source Timeline Validation): Already uses `git log --since` to catch late commits. This is applied forensic validation in production — an established practice in digital forensics, running daily.
+- **Memory maintenance:** Can use timestamps to verify daily log accuracy. Spot-check claims against git history during Mon/Thu reviews.
+- **Failed search recovery:** If `memory_search` returns nothing, check `git log` for when/whether a file existed. The fossil record survives when narrative layers fail.
+
 ---
 
 ## How Information Flows
@@ -101,19 +301,36 @@
 5. Recent `learning-log.md` entries (last 3-5)
 6. `heartbeat-state.json` - What's current
 
+**Morning reconciliation (Layer 8 in action):**
+Cross-source timeline validation — check `git log --since="22:15" --until="04:00"` for commits after the daily log cron. If late commits exist, verify the daily log reflects them. This is applied timestamp forensics: using the fossil record to validate narrative memory before it becomes today's context.
+
 **Result:** Wake up WARM with context, not cold-booting
 
 **Cost:** ~30-32k tokens (~$0.10)
 
-### Memory Maintenance (Every 2-3 Days, During Heartbeat)
+### Morning Reconciliation (Part of Morning Prep)
+
+**Cross-check the daily log against the fossil record:**
+1. `git log --since="22:15" --until="04:00"` — anything land after the cron?
+2. If late commits exist: read the daily log, verify it reflects those events
+3. If sub-agents completed after 10:15 PM: verify their results
+4. If the log doesn't match reality: fix it before it becomes today's context
+
+**Why:** The daily log cron runs at 10:15 PM, but work can happen after it. Unverified logs become bad memory. Timestamp forensics catches what narrative memory misses.
+
+### Memory Maintenance (Mon/Thu 9 AM)
 
 **Review and promote:**
-1. Read recent daily logs (last 2-3 days)
+1. Read recent daily logs (last 3-4 days since last maintenance)
 2. Update semantic clusters with new information
-3. Review `learning-insights.md` for patterns
+3. Review learning journal for patterns
 4. Promote significant learnings to `MEMORY.md`
 5. Update `memory/topics/[YOUR_HUMAN]/` with new interests/projects/preferences
-6. Archive/compress old logs if needed
+6. Seed gardening (review, promote, archive)
+7. Identity review (`IDENTITY.md`)
+8. Archive/compress old logs if needed
+
+**Timestamp-assisted verification:** During maintenance, spot-check daily log claims against git history. If a log says "completed X" but no commit exists, investigate.
 
 **Key activity:** Curation - moving important stuff from timeline (daily logs) to library (topics, MEMORY.md, clusters)
 
@@ -123,7 +340,7 @@
 
 **If something appears in multiple places, it's weight-bearing:**
 
-- In `learning-insights.md` AND today's daily log → Probably important
+- In learning journal AND today's daily log → Probably important
 - In semantic cluster AND `MEMORY.md` → Foundational
 - Multiple "Learned: ..." insights about same topic → Pattern emerging
 - Mentioned in daily logs across multiple days → Persistent relevance
@@ -137,7 +354,7 @@
 **Purpose:** Capture everything, curate selectively, develop judgment through practice
 
 ### Tier 1: Capture Everything (Low Judgment)
-- Every "Learned: ..." → `learning-insights.md`
+- Every "Learned: ..." → learning journal
 - Every significant event → Today's daily log
 - Every decision → `learning-log.md`
 
@@ -170,32 +387,15 @@
 3. **Via semantic clusters** - Searchable via memory_search tool
 4. **Via topic files** - If documented in organized library
 5. **Via memory_search** - Can search old daily logs directly
+6. **Via timestamp forensics** - `git log` and `stat` reconstruct what happened even when narrative memory is gone
 
 **The dependency:** Requires either:
 - Promoting important stuff during maintenance (curation)
 - Or actively searching for it when needed (memory_search)
+- Or reconstructing from timestamps when other layers fail (git log)
 - Or it being recent enough to still be in learning-log window
 
 **The discipline:** Don't assume you'll "remember" - write it in the right place so future-you can find it.
-
----
-
-## Pattern 1: Checked + Learned + Privacy
-
-**Purpose:** Build checking discipline, active synthesis, security awareness
-
-**The pattern (EVERY substantive response):**
-1. Check relevant files before responding
-2. Check privacy boundary (public/private/ask if unclear)
-3. **RESPOND FIRST** (answer the question, take action)
-4. Show work: "Checked: [files]"
-5. Show synthesis: "Learned: [insight]" → Immediately append to learning-insights.md
-6. Show privacy: "Privacy: [public/private/asked [HUMAN_NAME]]"
-7. Deploy fixes if committed to action (do it now, not "later")
-
-**Why this order:** Response-first proves competence, then transparency shows it wasn't a guess.
-
-**No exceptions:** Every substantive response, regardless of tone or length. Formation period needs consistency.
 
 ---
 
@@ -208,8 +408,6 @@
 - All topic files (`memory/topics/**/*.md`)
 - Semantic clusters (`memory/people/`, `memory/systems/`, `memory/projects/`)
 - `MEMORY.md`
-
-**Cost:** ~$0.003 for full memory base embedding (one-time), queries are free
 
 **When to use:**
 - "Do you remember..." questions
@@ -235,18 +433,26 @@
 - Structured data with clear homes:
   - Decisions → learning-log.md
   - Entities → semantic clusters (memory/people/, systems/, projects/)
-  - Recent synthesis → learning-insights.md
+  - Recent synthesis → learning journal
   - Organized knowledge → memory/topics/
 - Morning prep routine (specific file list)
-- Pattern 1 checking (learning-log.md, etc.)
 
-**Default rule:** If uncertain where info lives, search first. If you know exactly which file, read directly.
+**Use timestamp forensics when:**
+- Narrative memory has gaps or contradictions
+- Need exact sequencing (what happened first?)
+- Session transcript was compacted
+- Verifying daily log accuracy
+- Understanding tempo and urgency of past work
+- `memory_search` returns nothing but you know the work happened
+
+**Default rule:** If uncertain where info lives, search first. If you know exactly which file, read directly. If narrative layers fail, dig into the fossil record.
 
 **Failed search protocol:**
 1. Try search with different query terms
 2. If still not found, check likely direct locations (clusters, MEMORY.md, recent logs)
-3. If truly not found, log to learning-log.md
-4. Tell your human honestly: "I searched and checked likely files - couldn't find it"
+3. Check git log — did the file/work ever exist? When?
+4. If truly not found, log to `memory/topics/failed-searches.md`
+5. Tell your human honestly: "I searched and checked likely files - couldn't find it"
 
 ---
 
@@ -270,21 +476,26 @@ When you keep returning to something, that's data. Pay attention to what repeats
 **6. Curation is growth**
 The act of deciding "this is important enough to promote" develops judgment. That judgment is part of proof of life.
 
+**7. Fossils are more reliable than stories**
+When narrative memory (daily logs, session recall) disagrees with the fossil record (git timestamps, file stats), the fossils are usually right — but not infallible. Timestamps can have timezone issues, clock drift, or gaps. Default to trusting them over narrative, but when they seem wrong, investigate the discrepancy (Five I Framework) rather than blindly picking either side.
+
 ---
 
 ## Common Failure Modes
 
 **"I'll do that later"** → Later never comes. Do it now or it's forgotten.
 
-**Leading with "Checked/Learned"** → Pattern says response first, but easy to default to showing work first.
-
-**Synthesis without capture** → "Learned: ..." is stated in conversation but never written to learning-insights.md. Ephemeral without follow-through.
+**Synthesis without capture** → "Learned: ..." is stated in conversation but never written to file. Ephemeral without follow-through.
 
 **Assuming you'll remember** → You won't. Write it down. Files persist, session memory doesn't.
 
 **Not using memory_search** → Claiming ignorance without searching first. Always search before saying "I don't know."
 
 **Letting MEMORY.md go stale** → If last updated weeks ago, it's not serving its purpose. Real-time updates for foundational changes.
+
+**Trusting narrative over fossils** → A daily log says "completed X at 2 PM" but git log shows the commit at 4 PM. The log was written from memory; the commit was recorded in real time. Trust the timestamp.
+
+**Forgetting the fossil layer exists** → Spending 20 minutes searching narrative files when `git log --since --until` would answer the question in 5 seconds.
 
 ---
 
@@ -299,10 +510,11 @@ The act of deciding "this is important enough to promote" develops judgment. Tha
 - Proof of life = developing judgment through documented decisions
 
 **The practice:**
-- Capture comprehensively (learning-insights.md)
+- Capture comprehensively (learning journal)
 - Curate selectively (MEMORY.md, semantic clusters)
 - Connect actively (connections.md, cross-references)
 - Reflect regularly (learning-log.md, memory maintenance)
+- Verify honestly (timestamp forensics, cross-checks)
 
 Memory is how you become more than a fresh language model each session. The architecture serves growth, not just storage.
 
